@@ -1,0 +1,70 @@
+name: Update Kaumite
+
+on:
+  repository_dispatch:
+    types: [kaumite-release]
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Update Kaumite formula
+        env:
+          VERSION: ${{ github.event.client_payload.version }}
+        run: |
+          VERSION_NUMBER="${VERSION#v}"
+
+          URL="https://github.com/julien7518/kaumite/releases/download/${VERSION}/kaumite-${VERSION}-macos-arm64"
+
+          echo "Version: ${VERSION_NUMBER}"
+          echo "URL: ${URL}"
+
+          SHA256=$(curl -fsSL "${URL}" | sha256sum | awk '{print $1}')
+
+          echo "SHA256: ${SHA256}"
+
+          cat > Formula/kaumite.rb <<EOF
+          class Kaumite < Formula
+            desc "Generate Git commit messages locally with Apple Foundation Models"
+            homepage "https://github.com/julien7518/kaumite"
+            url "${URL}"
+            sha256 "${SHA256}"
+            version "${VERSION_NUMBER}"
+            license "MIT"
+
+            depends_on macos: :tahoe
+            depends_on arch: :arm64
+
+            def install
+              bin.install "kaumite-v#{version}-macos-arm64" => "kaumite"
+            end
+
+            test do
+              assert_match version, shell_output("#{bin}/kaumite --version")
+            end
+          end
+          EOF
+
+      - name: Commit formula
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add Formula/kaumite.rb
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+
+          VERSION="${{ github.event.client_payload.version }}"
+
+          git commit -m "kaumite ${VERSION}"
+          git push
