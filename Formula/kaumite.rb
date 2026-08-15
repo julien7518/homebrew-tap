@@ -1,9 +1,9 @@
 class Kaumite < Formula
   desc "Generate Git commit messages locally with Apple Foundation Models"
   homepage "https://github.com/julien7518/kaumite"
-  url "https://github.com/julien7518/kaumite/releases/download/v1.0.0/kaumite-v1.0.0-macos-arm64"
-  sha256 "103fe1217bdb24ddbcfc1d2c6537b508126e59bfe55ab241b9dbd6ec6d5c1b12"
-  version "1.0.0"
+  url "https://github.com/julien7518/kaumite/releases/download/v1.0.1/kaumite-v1.0.1-macos-arm64"
+  sha256 "ea9d6d6b84e1054e007c75e3c00e778fe5198641a233423efa37771427dfd8ef"
+  version "1.0.1"
   license "MIT"
 
   depends_on macos: :tahoe
