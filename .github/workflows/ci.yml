@@ -48,7 +48,8 @@ jobs:
       - name: Validate Kaumite Formula
         run: |
           set -euo pipefail
-          ruby -c Formula/kaumite.rb
+          brew style --formula kaumite
+          brew audit --formula --online kaumite
           brew fetch --formula --force --arch=arm kaumite
 
       - name: Validate WallSwitch Cask

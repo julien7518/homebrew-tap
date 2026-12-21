@@ -1,15 +1,15 @@
 # Release automation
 
-This tap keeps packages up to date with GitHub Actions. No workflow commits
-directly to `main` for WallSwitch; updates are opened as pull requests.
+This tap keeps packages up to date with GitHub Actions. Both packages are
+updated through pull requests; no update workflow commits directly to `main`.
 
 ## Workflows
 
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
-| `ci.yml` | Push to `main`, pull requests, manual dispatch | Ruby syntax validation, Kaumite Formula download check, and WallSwitch Cask style/audit/download checks. |
+| `ci.yml` | Push to `main`, pull requests, manual dispatch | Ruby syntax validation, Kaumite Formula and WallSwitch Cask style/audit/download checks. |
 | `update-wallswitch.yml` | `repository_dispatch` (`wallswitch-release`), manual dispatch with optional `tag`, and a schedule every 6 hours | Resolves the latest stable WallSwitch release, verifies and downloads the official DMG, updates `Casks/wallswitch.rb`, validates it, and opens a pull request. |
-| `update-kaumite.yml` | `repository_dispatch` (`kaumite-release`) | Existing Kaumite Formula update workflow. |
+| `update-kaumite.yml` | `repository_dispatch` (`kaumite-release`), manual dispatch with a `version` | Resolves the stable Kaumite release, verifies and downloads the official arm64 binary, updates `Formula/kaumite.rb`, validates it, and opens a pull request. |
 
 ## WallSwitch update flow
 
@@ -38,11 +38,29 @@ directly to `main` for WallSwitch; updates are opened as pull requests.
 Scheduled checks are a fallback so updates are picked up even if the
 cross-repository notification is not configured.
 
+## Kaumite update flow
+
+1. The `kaumite-release` dispatch (sent by `julien7518/kaumite`) or a manual
+   run supplies the release tag.
+2. Only stable `vMAJOR.MINOR.PATCH` tags from non-draft, non-prerelease
+   releases are processed.
+3. The workflow requires exactly one `kaumite-<tag>-macos-arm64` asset with the
+   expected GitHub Releases URL and state `uploaded`.
+4. The binary is downloaded over HTTPS, checked as an arm64 Mach-O with `lipo`,
+   hashed with SHA-256, and compared with the asset digest reported by GitHub
+   when present.
+5. Only the `url` and `sha256` lines of `Formula/kaumite.rb` are updated.
+6. The Formula is validated with `ruby -c`, `brew style --formula`,
+   `brew audit --formula --online`, and `brew fetch --formula --force --arch=arm`.
+7. A pull request is opened from `automation/kaumite-<tag>` to `main` with the
+   release notes. Existing open pull requests for the same tag are not
+   duplicated.
+
 ## Required configuration in `julien7518/homebrew-tap`
 
-The update workflow uses the repository `GITHUB_TOKEN` with job-level
+Both update workflows use the repository `GITHUB_TOKEN` with job-level
 permissions `contents: write` and `pull-requests: write`. No repository secret
-is required for scheduled polling.
+is required.
 
 GitHub blocks `GITHUB_TOKEN` from creating pull requests by default. Enable
 **Settings → Actions → General → Workflow permissions → Allow GitHub Actions to

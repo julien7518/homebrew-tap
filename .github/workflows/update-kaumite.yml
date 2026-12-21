@@ -3,68 +3,310 @@ name: Update Kaumite
 on:
   repository_dispatch:
     types: [kaumite-release]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Kaumite release tag (for example v1.0.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-kaumite
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
 
 jobs:
   update:
-    runs-on: ubuntu-latest
-
+    name: Update Formula and open PR
+    runs-on: macos-latest
     permissions:
       contents: write
-
+      pull-requests: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - name: Checkout main
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
 
-      - name: Update Kaumite formula
+      - name: Resolve stable Kaumite release
+        id: release
         env:
-          VERSION: ${{ github.event.client_payload.version }}
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ github.event.client_payload.version || inputs.version }}
         run: |
-          VERSION_NUMBER="${VERSION#v}"
+          set -euo pipefail
 
-          URL="https://github.com/julien7518/kaumite/releases/download/${VERSION}/kaumite-${VERSION}-macos-arm64"
-
-          echo "Version: ${VERSION_NUMBER}"
-          echo "URL: ${URL}"
-
-          SHA256=$(curl -fsSL "${URL}" | sha256sum | awk '{print $1}')
-
-          echo "SHA256: ${SHA256}"
-
-          cat > Formula/kaumite.rb <<EOF
-          class Kaumite < Formula
-            desc "Generate Git commit messages locally with Apple Foundation Models"
-            homepage "https://github.com/julien7518/kaumite"
-            url "${URL}"
-            sha256 "${SHA256}"
-            version "${VERSION_NUMBER}"
-            license "MIT"
-
-            depends_on macos: :tahoe
-            depends_on arch: :arm64
-
-            def install
-              bin.install "kaumite-v#{version}-macos-arm64" => "kaumite"
-            end
-
-            test do
-              assert_match version, shell_output("#{bin}/kaumite --version")
-            end
-          end
-          EOF
-
-      - name: Commit formula
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          git add Formula/kaumite.rb
-
-          if git diff --cached --quiet; then
-            echo "No changes to commit."
+          if [[ ! "$REQUESTED_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::notice::Ignoring non-stable requested tag: $REQUESTED_TAG"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          VERSION="${{ github.event.client_payload.version }}"
+          fetch_release() {
+            if ! gh api "repos/julien7518/kaumite/releases/tags/$REQUESTED_TAG" > "$RUNNER_TEMP/release.json" 2>/dev/null; then
+              # Fall back to the unauthenticated public API if the repository
+              # token cannot read the public Kaumite repository.
+              curl --fail --location --silent --show-error --retry 3 \
+                --header "Accept: application/vnd.github+json" \
+                --header "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/julien7518/kaumite/releases/tags/$REQUESTED_TAG" \
+                > "$RUNNER_TEMP/release.json"
+            fi
+          }
+          fetch_release
 
-          git commit -m "kaumite ${VERSION}"
-          git push
+          ruby -rjson - "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/release-notes.md" "$GITHUB_OUTPUT" <<'RUBY'
+          release_path, notes_path, output_path = ARGV
+          release = JSON.parse(File.read(release_path))
+          tag = release["tag_name"].to_s
+          version = tag.delete_prefix("v")
+
+          def stable_version?(text)
+            text.match?(/\A(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\z/)
+          end
+
+          def write_output(path, values)
+            File.open(path, "a") do |file|
+              values.each { |key, value| file.puts("#{key}=#{value}") }
+            end
+          end
+
+          if release["draft"] == true || release["prerelease"] == true ||
+             !tag.match?(/\Av(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\z/) ||
+             !stable_version?(version)
+            puts "Ignoring non-stable Kaumite release: #{tag.inspect}"
+            write_output(output_path, { "skip" => "true" })
+            exit 0
+          end
+
+          asset_name = "kaumite-#{tag}-macos-arm64"
+          assets = Array(release["assets"]).select { |asset| asset["name"] == asset_name }
+          unless assets.length == 1
+            abort "Expected exactly one #{asset_name} asset in #{tag}, found #{assets.length}."
+          end
+
+          asset = assets.fetch(0)
+          expected_url = "https://github.com/julien7518/kaumite/releases/download/#{tag}/#{asset_name}"
+          unless asset["browser_download_url"] == expected_url
+            abort "Unexpected asset URL: #{asset["browser_download_url"].inspect}"
+          end
+          unless asset["state"] == "uploaded"
+            abort "Asset is not uploaded: #{asset["state"].inspect}"
+          end
+          unless asset["size"].to_i.positive?
+            abort "Asset size is invalid: #{asset["size"].inspect}"
+          end
+
+          digest = asset["digest"].to_s
+          unless digest.empty? || digest.match?(/\Asha256:[0-9a-f]{64}\z/)
+            abort "Unexpected asset digest format: #{digest.inspect}"
+          end
+
+          File.write(notes_path, release["body"].to_s)
+          write_output(output_path, {
+            "skip" => "false",
+            "tag" => tag,
+            "version" => version,
+            "asset_name" => asset_name,
+            "asset_url" => expected_url,
+            "asset_digest" => digest.delete_prefix("sha256:"),
+            "release_url" => release["html_url"].to_s,
+          })
+          RUBY
+
+      - name: Check whether the Formula is already up to date
+        id: current
+        if: steps.release.outputs.skip != 'true'
+        env:
+          TARGET_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          ruby - "Formula/kaumite.rb" "$TARGET_VERSION" "$GITHUB_OUTPUT" <<'RUBY'
+          formula_path, target_version, output_path = ARGV
+          content = File.read(formula_path)
+          current_version =
+            content[/kaumite-v(\d+\.\d+\.\d+)-macos-arm64/, 1] ||
+            abort("Could not read the current version from #{formula_path}")
+
+          needed = Gem::Version.new(target_version) > Gem::Version.new(current_version)
+          File.open(output_path, "a") do |file|
+            file.puts("needed=#{needed}")
+          end
+
+          puts "Current version: #{current_version}"
+          puts "Target version: #{target_version}"
+          if needed
+            puts "Update needed."
+          else
+            puts "Formula is already at this version or newer; skipping."
+          end
+          RUBY
+
+      - name: Download and verify binary
+        id: download
+        if: steps.release.outputs.skip != 'true' && steps.current.outputs.needed == 'true'
+        env:
+          ASSET_URL: ${{ steps.release.outputs.asset_url }}
+          ASSET_NAME: ${{ steps.release.outputs.asset_name }}
+          EXPECTED_DIGEST: ${{ steps.release.outputs.asset_digest }}
+        run: |
+          set -euo pipefail
+
+          case "$ASSET_URL" in
+            https://github.com/julien7518/kaumite/releases/download/*) ;;
+            *)
+              echo "::error::Unexpected asset URL: $ASSET_URL"
+              exit 1
+              ;;
+          esac
+
+          workdir="$RUNNER_TEMP/kaumite-download"
+          rm -rf "$workdir"
+          mkdir -p "$workdir"
+          binary_path="$workdir/$ASSET_NAME"
+
+          curl --fail --location --silent --show-error \
+            --retry 3 --retry-delay 5 \
+            --proto '=https' --tlsv1.2 \
+            --output "$binary_path" "$ASSET_URL"
+
+          test -s "$binary_path"
+          if [[ "$(lipo -archs "$binary_path")" != "arm64" ]]; then
+            echo "::error::Expected an arm64 binary, got: $(lipo -archs "$binary_path")"
+            exit 1
+          fi
+
+          sha256="$(shasum -a 256 "$binary_path" | awk '{print $1}')"
+          if [[ ! "$sha256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid SHA256: $sha256"
+            exit 1
+          fi
+          if [[ -n "$EXPECTED_DIGEST" && "$sha256" != "$EXPECTED_DIGEST" ]]; then
+            echo "::error::Downloaded SHA256 $sha256 does not match the GitHub release asset digest $EXPECTED_DIGEST"
+            exit 1
+          fi
+
+          echo "Downloaded $ASSET_NAME"
+          echo "SHA256: $sha256"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Update and validate the Formula
+        if: steps.release.outputs.skip != 'true' && steps.current.outputs.needed == 'true'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          VERSION: ${{ steps.release.outputs.version }}
+          SHA256: ${{ steps.download.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+
+          ruby - "Formula/kaumite.rb" "$TAG" "$VERSION" "$SHA256" <<'RUBY'
+          formula_path, tag, version, sha256 = ARGV
+          unless tag.match?(/\Av(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\z/)
+            abort "Invalid tag: #{tag.inspect}"
+          end
+          unless sha256.match?(/\A[0-9a-f]{64}\z/)
+            abort "Invalid SHA256: #{sha256.inspect}"
+          end
+
+          content = File.read(formula_path)
+          url = "https://github.com/julien7518/kaumite/releases/download/#{tag}/kaumite-#{tag}-macos-arm64"
+          url_pattern = %r{^  url "https://github\.com/julien7518/kaumite/releases/download/[^"]+"$}
+          sha_pattern = /^  sha256 "[0-9a-f]{64}"$/
+          unless content.scan(url_pattern).length == 1
+            abort "Expected exactly one Kaumite url stanza in #{formula_path}"
+          end
+          unless content.scan(sha_pattern).length == 1
+            abort "Expected exactly one sha256 stanza in #{formula_path}"
+          end
+
+          updated = content
+            .sub(url_pattern, %(  url "#{url}"))
+            .sub(sha_pattern, %(  sha256 "#{sha256}"))
+          unless updated.include?("kaumite-v#{version}-macos-arm64")
+            abort "Updated formula does not reference version #{version}"
+          end
+          File.write(formula_path, updated)
+          RUBY
+
+          git diff --check
+          git diff -- Formula/kaumite.rb
+
+          tap_path="$(brew --repository)/Library/Taps/julien7518/homebrew-tap"
+          mkdir -p "$(dirname "$tap_path")"
+          rm -rf "$tap_path"
+          ln -s "$GITHUB_WORKSPACE" "$tap_path"
+          brew trust --tap julien7518/tap
+
+          ruby -c Formula/kaumite.rb
+          brew style --formula kaumite
+          brew audit --formula --online kaumite
+          brew fetch --formula --force --arch=arm kaumite
+
+      - name: Create Pull Request
+        if: steps.release.outputs.skip != 'true' && steps.current.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          ASSET_NAME: ${{ steps.release.outputs.asset_name }}
+          RELEASE_URL: ${{ steps.release.outputs.release_url }}
+          SHA256: ${{ steps.download.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+
+          branch="automation/kaumite-${TAG}"
+          existing_pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing_pr" ]]; then
+            echo "::notice::Pull request #${existing_pr} is already open for ${branch}; skipping."
+            exit 0
+          fi
+
+          if git diff --quiet -- Formula/kaumite.rb; then
+            echo "::notice::Formula is already updated; nothing to commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add Formula/kaumite.rb
+          git commit -m "build(kaumite): version ${TAG}"
+          git push --force origin "HEAD:refs/heads/${branch}"
+
+          {
+            echo "Updates the Kaumite formula to **${TAG}**."
+            echo
+            echo "- Upstream release: ${RELEASE_URL}"
+            echo "- Asset: \`${ASSET_NAME}\`"
+            echo "- SHA256: \`${SHA256}\`"
+            echo
+            echo "## Validation"
+            echo
+            echo "- \`ruby -c Formula/kaumite.rb\`"
+            echo "- \`brew style --formula kaumite\`"
+            echo "- \`brew audit --formula --online kaumite\`"
+            echo "- \`brew fetch --formula --force --arch=arm kaumite\`"
+            echo
+            echo "## Upstream release notes"
+            echo
+            if [[ -s "$RUNNER_TEMP/release-notes.md" ]]; then
+              cat "$RUNNER_TEMP/release-notes.md"
+            else
+              echo "_No release notes were provided._"
+            fi
+            echo
+            echo "---"
+            echo "_Generated by \`.github/workflows/update-kaumite.yml\`._"
+          } > "$RUNNER_TEMP/pull-request.md"
+
+          gh pr create \
+            --base main \
+            --head "$branch" \
+            --title "build(kaumite): version ${TAG}" \
+            --body-file "$RUNNER_TEMP/pull-request.md"
