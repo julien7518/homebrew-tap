@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+
+jobs:
+  validate:
+    name: Validate tap
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Validate Ruby syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(Formula/*.rb Casks/*.rb)
+          test "${#files[@]}" -gt 0
+          for file in "${files[@]}"; do
+            ruby -c "$file"
+          done
+
+      - name: Link tap into Homebrew
+        shell: bash
+        run: |
+          set -euo pipefail
+          tap_path="$(brew --repository)/Library/Taps/julien7518/homebrew-tap"
+          mkdir -p "$(dirname "$tap_path")"
+          rm -rf "$tap_path"
+          ln -s "$GITHUB_WORKSPACE" "$tap_path"
+          brew trust --tap julien7518/tap
+
+      - name: Validate Kaumite Formula
+        run: |
+          set -euo pipefail
+          ruby -c Formula/kaumite.rb
+          brew fetch --formula --force --arch=arm kaumite
+
+      - name: Validate WallSwitch Cask
+        run: |
+          set -euo pipefail
+          brew style --cask wallswitch
+          brew audit --cask --online wallswitch
+          brew fetch --cask --force wallswitch
