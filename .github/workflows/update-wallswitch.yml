@@ -6,11 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "WallSwitch release tag to publish (for example v0.2.1). Leave blank for the latest stable release."
-        required: false
+        description: "WallSwitch release tag to publish (for example v0.2.1)"
+        required: true
         type: string
-  schedule:
-    - cron: "17 */6 * * *"
 
 permissions:
   contents: read
@@ -57,16 +55,21 @@ jobs:
             fi
           }
 
-          if [[ -n "$REQUESTED_TAG" ]]; then
-            if [[ ! "$REQUESTED_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              echo "::notice::Ignoring non-stable requested tag: $REQUESTED_TAG"
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            TAG="v${REQUESTED_TAG#v}"
-            fetch_release "repos/julien7518/WallSwitch/releases/tags/$TAG" "$RUNNER_TEMP/release.json"
-          else
-            fetch_release "repos/julien7518/WallSwitch/releases/latest" "$RUNNER_TEMP/release.json"
+          if [[ -z "$REQUESTED_TAG" ]]; then
+            echo "::notice::No release tag supplied; nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$REQUESTED_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::notice::Ignoring non-stable requested tag: $REQUESTED_TAG"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TAG="v${REQUESTED_TAG#v}"
+          fetch_release "repos/julien7518/WallSwitch/releases/tags/$TAG" "$RUNNER_TEMP/release.json"
+          if [[ ! -s "$RUNNER_TEMP/release.json" ]]; then
+            echo "::error::Release not found for $TAG"
+            exit 1
           fi
 
           ruby -rjson - "$RUNNER_TEMP/release.json" "$RUNNER_TEMP/release-notes.md" "$GITHUB_OUTPUT" <<'RUBY'

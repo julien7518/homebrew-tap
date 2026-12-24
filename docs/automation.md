@@ -8,13 +8,14 @@ updated through pull requests; no update workflow commits directly to `main`.
 | Workflow | Trigger | Purpose |
 | --- | --- | --- |
 | `ci.yml` | Push to `main`, pull requests, manual dispatch | Ruby syntax validation, Kaumite Formula and WallSwitch Cask style/audit/download checks. |
-| `update-wallswitch.yml` | `repository_dispatch` (`wallswitch-release`), manual dispatch with optional `tag`, and a schedule every 6 hours | Resolves the latest stable WallSwitch release, verifies and downloads the official DMG, updates `Casks/wallswitch.rb`, validates it, and opens a pull request. |
+| `update-wallswitch.yml` | `repository_dispatch` (`wallswitch-release`), manual dispatch with a required `tag` | Resolves the stable WallSwitch release named by the tag, verifies and downloads the official DMG, updates `Casks/wallswitch.rb`, validates it, and opens a pull request. |
 | `update-kaumite.yml` | `repository_dispatch` (`kaumite-release`), manual dispatch with a `version` | Resolves the stable Kaumite release, verifies and downloads the official arm64 binary, updates `Formula/kaumite.rb`, validates it, and opens a pull request. |
 
 ## WallSwitch update flow
 
-1. The trigger supplies a release tag, or the workflow reads the latest stable
-   release from `https://api.github.com/repos/julien7518/WallSwitch/releases/latest`.
+1. The trigger supplies a release tag (from the `wallswitch-release` dispatch
+   payload or the manual `tag` input). Without a tag the workflow does
+   nothing.
 2. Only non-draft, non-prerelease releases with strict stable semantic versions
    (`vMAJOR.MINOR.PATCH`, no `-beta`, `-rc`, or build suffix) are processed.
    Non-stable tags are ignored.
@@ -34,9 +35,6 @@ updated through pull requests; no update workflow commits directly to `main`.
 8. A pull request is opened from `automation/wallswitch-v<version>` to `main`
    with the release notes and validation details. Open pull requests for the
    same version are never duplicated, and the workflow never pushes to `main`.
-
-Scheduled checks are a fallback so updates are picked up even if the
-cross-repository notification is not configured.
 
 ## Kaumite update flow
 
@@ -129,5 +127,5 @@ the WallSwitch repository:
                --data "$(jq -n --arg tag "$TAG" '{event_type: "wallswitch-release", client_payload: {tag: $tag}}')"
    ```
 
-The tap workflow also accepts a manual run with a `tag` input when a release
-needs to be processed again.
+The tap workflow also accepts a manual run with a required `tag` input when a
+release needs to be processed again.
