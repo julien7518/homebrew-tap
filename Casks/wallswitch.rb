@@ -1,6 +1,6 @@
 cask "wallswitch" do
-  version "0.2.2"
-  sha256 "53eadf7e4435872ff21e336c49d8f3a759d98e192cac55af16b1f4f5e483997c"
+  version "0.2.3"
+  sha256 "768bc52fd2c9d5c2dc53160279e5eaf12aa964aa4acfde15eb77ebdc9df4c09f"
 
   url "https://github.com/julien7518/WallSwitch/releases/download/v#{version}/WallSwitch-#{version}-macOS.dmg"
   name "WallSwitch"
