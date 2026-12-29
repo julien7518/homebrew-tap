@@ -24,9 +24,11 @@ jobs:
   update:
     name: Update Cask and open PR
     runs-on: macos-latest
+
     permissions:
       contents: write
       pull-requests: write
+
     steps:
       - name: Checkout main
         uses: actions/checkout@v7.0.1
@@ -45,13 +47,21 @@ jobs:
           fetch_release() {
             local endpoint="$1"
             local output="$2"
-            if ! gh api "$endpoint" > "$output" 2>/dev/null; then
-              # Fall back to the unauthenticated public API if the repository
-              # token cannot read the public WallSwitch repository.
-              curl --fail --location --silent --show-error --retry 3 \
-                --header "Accept: application/vnd.github+json" \
-                --header "X-GitHub-Api-Version: 2022-11-28" \
-                "https://api.github.com/${endpoint}" > "$output"
+
+            echo "Fetching GitHub API: $endpoint"
+
+            if ! gh api \
+              --method GET \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "$endpoint" > "$output"; then
+
+              echo "::error::Failed to fetch GitHub release."
+              echo "::error::Check API authentication and rate limits."
+
+              gh api rate_limit || true
+
+              exit 1
             fi
           }
 
@@ -60,13 +70,19 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
           if [[ ! "$REQUESTED_TAG" =~ ^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::notice::Ignoring non-stable requested tag: $REQUESTED_TAG"
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
           TAG="v${REQUESTED_TAG#v}"
-          fetch_release "repos/julien7518/WallSwitch/releases/tags/$TAG" "$RUNNER_TEMP/release.json"
+
+          fetch_release \
+            "repos/julien7518/WallSwitch/releases/tags/$TAG" \
+            "$RUNNER_TEMP/release.json"
+
           if [[ ! -s "$RUNNER_TEMP/release.json" ]]; then
             echo "::error::Release not found for $TAG"
             exit 1
@@ -98,28 +114,34 @@ jobs:
 
           asset_name = "WallSwitch-#{version}-macOS.dmg"
           assets = Array(release["assets"]).select { |asset| asset["name"] == asset_name }
+
           unless assets.length == 1
             abort "Expected exactly one #{asset_name} asset in #{tag}, found #{assets.length}."
           end
 
           asset = assets.fetch(0)
           expected_url = "https://github.com/julien7518/WallSwitch/releases/download/#{tag}/#{asset_name}"
+
           unless asset["browser_download_url"] == expected_url
             abort "Unexpected asset URL: #{asset["browser_download_url"].inspect}"
           end
+
           unless asset["state"] == "uploaded"
             abort "Asset is not uploaded: #{asset["state"].inspect}"
           end
+
           unless asset["size"].to_i.positive?
             abort "Asset size is invalid: #{asset["size"].inspect}"
           end
 
           digest = asset["digest"].to_s
+
           unless digest.empty? || digest.match?(/\Asha256:[0-9a-f]{64}\z/)
             abort "Unexpected asset digest format: #{digest.inspect}"
           end
 
           File.write(notes_path, release["body"].to_s)
+
           write_output(output_path, {
             "skip" => "false",
             "tag" => tag,
@@ -127,7 +149,7 @@ jobs:
             "asset_name" => asset_name,
             "asset_url" => expected_url,
             "asset_digest" => digest.delete_prefix("sha256:"),
-            "release_url" => release["html_url"].to_s,
+            "release_url" => release["html_url"].to_s
           })
           RUBY
 
@@ -143,15 +165,18 @@ jobs:
           cask_path, target_version, output_path = ARGV
           content = File.read(cask_path)
           current_version = content[/^  version "([^"]+)"$/, 1]
+
           abort "Could not read the current version from #{cask_path}" unless current_version
 
           needed = Gem::Version.new(target_version) > Gem::Version.new(current_version)
+
           File.open(output_path, "a") do |file|
             file.puts("needed=#{needed}")
           end
 
           puts "Current version: #{current_version}"
           puts "Target version: #{target_version}"
+
           if needed
             puts "Update needed."
           else
@@ -181,6 +206,7 @@ jobs:
           workdir="$RUNNER_TEMP/wallswitch-download"
           rm -rf "$workdir"
           mkdir -p "$workdir"
+
           dmg_path="$workdir/$ASSET_NAME"
 
           curl --fail --location --silent --show-error \
@@ -192,33 +218,42 @@ jobs:
           hdiutil verify "$dmg_path"
 
           sha256="$(shasum -a 256 "$dmg_path" | awk '{print $1}')"
+
           if [[ ! "$sha256" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::Invalid SHA256: $sha256"
             exit 1
           fi
+
           if [[ -n "$EXPECTED_DIGEST" && "$sha256" != "$EXPECTED_DIGEST" ]]; then
-            echo "::error::Downloaded SHA256 $sha256 does not match the GitHub release asset digest $EXPECTED_DIGEST"
+            echo "::error::Downloaded SHA256 does not match GitHub release digest."
             exit 1
           fi
 
           mount_point="$workdir/mount"
           mkdir -p "$mount_point"
+
           cleanup_mount() {
             diskutil eject "$mount_point" >/dev/null 2>&1 || true
           }
+
           trap cleanup_mount EXIT
+
           diskutil image attach --readOnly --mountPoint "$mount_point" "$dmg_path" >/dev/null
 
           test -d "$mount_point/WallSwitch.app"
+
           plist="$mount_point/WallSwitch.app/Contents/Info.plist"
+
           bundle_id="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plist")"
           bundle_version="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$plist")"
+
           if [[ "$bundle_id" != "com.julien.WallSwitch" ]]; then
             echo "::error::Unexpected bundle identifier: $bundle_id"
             exit 1
           fi
+
           if [[ "$bundle_version" != "$VERSION" ]]; then
-            echo "::error::DMG bundle version $bundle_version does not match release version $VERSION"
+            echo "::error::DMG bundle version does not match release version."
             exit 1
           fi
 
@@ -227,6 +262,7 @@ jobs:
 
           echo "Downloaded $ASSET_NAME"
           echo "SHA256: $sha256"
+
           echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
 
       - name: Update and validate the Cask
@@ -239,19 +275,24 @@ jobs:
 
           ruby - "Casks/wallswitch.rb" "$VERSION" "$SHA256" <<'RUBY'
           cask_path, version, sha256 = ARGV
+
           unless version.match?(/\A(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\z/)
             abort "Invalid version: #{version.inspect}"
           end
+
           unless sha256.match?(/\A[0-9a-f]{64}\z/)
             abort "Invalid SHA256: #{sha256.inspect}"
           end
 
           content = File.read(cask_path)
+
           version_pattern = /^  version "[^"]+"$/
           sha_pattern = /^  sha256 "[0-9a-f]{64}"$/
+
           unless content.scan(version_pattern).length == 1
             abort "Expected exactly one version stanza in #{cask_path}"
           end
+
           unless content.scan(sha_pattern).length == 1
             abort "Expected exactly one sha256 stanza in #{cask_path}"
           end
@@ -259,6 +300,7 @@ jobs:
           updated = content
             .sub(version_pattern, %(  version "#{version}"))
             .sub(sha_pattern, %(  sha256 "#{sha256}"))
+
           File.write(cask_path, updated)
           RUBY
 
@@ -266,9 +308,11 @@ jobs:
           git diff -- Casks/wallswitch.rb
 
           tap_path="$(brew --repository)/Library/Taps/julien7518/homebrew-tap"
+
           mkdir -p "$(dirname "$tap_path")"
           rm -rf "$tap_path"
           ln -s "$GITHUB_WORKSPACE" "$tap_path"
+
           brew trust --tap julien7518/tap
 
           ruby -c Casks/wallswitch.rb
@@ -288,7 +332,13 @@ jobs:
           set -euo pipefail
 
           branch="automation/wallswitch-v${VERSION}"
-          existing_pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+
+          existing_pr="$(gh pr list \
+            --head "$branch" \
+            --state open \
+            --json number \
+            --jq '.[0].number // empty')"
+
           if [[ -n "$existing_pr" ]]; then
             echo "::notice::Pull request #${existing_pr} is already open for ${branch}; skipping."
             exit 0
@@ -301,6 +351,7 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git checkout -B "$branch"
           git add Casks/wallswitch.rb
           git commit -m "cask(wallswitch): update to ${VERSION}"
